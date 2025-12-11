@@ -7,33 +7,66 @@ app.use(express.json());
 
 const PORT = process.env.PORT || 3000;
 
+// URL da sua Evolution API (Fixa ou via Variável)
+const EVO_API_URL = "https://evolution-api-production-403ff.up.railway.app"; 
+
 app.post('/transcribe', async (req, res) => {
     try {
-        // 1. Segurança: Verifica a senha interna
+        console.log("📥 Recebendo pedido...");
+
+        // 1. Verifica sua senha de segurança (TRANSCRIBE_KEY)
         const clientKey = req.headers['x-api-key'];
         const serverKey = process.env.TRANSCRIBE_KEY;
         
-        if (!serverKey) return res.status(500).json({ error: "TRANSCRIBE_KEY não configurada no servidor" });
-        if (clientKey !== serverKey) return res.status(401).json({ error: "Senha incorreta (x-api-key)" });
+        if (clientKey !== serverKey) {
+            return res.status(401).json({ error: "Senha incorreta (x-api-key)" });
+        }
 
-        // 2. Valida URL do áudio
-        const { url } = req.body;
-        if (!url) return res.status(400).json({ error: "URL do áudio obrigatória" });
+        // 2. Recebe os dados do Typebot (Versão ID)
+        const { remoteJid, messageId, instanceName } = req.body;
 
-        console.log("Baixando áudio de:", url);
+        if (!remoteJid || !messageId) {
+            return res.status(400).json({ error: "Faltando remoteJid ou messageId no JSON" });
+        }
 
-        // 3. Baixa o áudio da URL fornecida (Evolution/WhatsApp)
-        const audioResponse = await axios.get(url, { responseType: 'arraybuffer' });
+        const instance = instanceName || "Lucas Damasceno";
+        // Codifica espaços no nome (Lucas%20Damasceno)
+        const safeInstance = encodeURIComponent(instance.trim());
         
-        // 4. Prepara envio para a Groq
-        const form = new FormData();
-        form.append('file', Buffer.from(audioResponse.data), 'audio.ogg');
-        form.append('model', 'whisper-large-v3'); // Modelo Turbo da Groq
+        console.log(`📡 Buscando áudio na Evolution (ID: ${messageId})...`);
 
-        // 5. Envia para Groq
+        // 3. Pede o arquivo para a Evolution
+        // A chave AUTHENTICATION_API_KEY vem das variáveis do Railway
+        const evoResponse = await axios.post(
+            `${EVO_API_URL}/chat/getBase64FromMediaMessage/${safeInstance}`,
+            {
+                message: { key: { id: messageId, fromMe: false, remoteJid: remoteJid } },
+                convertToMp4: false
+            },
+            {
+                headers: { 
+                    "apikey": process.env.AUTHENTICATION_API_KEY, 
+                    "Content-Type": "application/json" 
+                }
+            }
+        );
+
+        const base64Audio = evoResponse.data.base64;
+        if (!base64Audio) {
+            console.log("❌ Evolution não retornou o arquivo.");
+            return res.status(404).json({ error: "Áudio não encontrado na Evolution." });
+        }
+
+        // 4. Converte e Manda para Groq
+        const audioBuffer = Buffer.from(base64Audio, 'base64');
+        const form = new FormData();
+        form.append('file', audioBuffer, 'audio.ogg');
+        form.append('model', 'whisper-large-v3');
+
+        console.log("🚀 Transcrevendo com Groq...");
         const groqResponse = await axios.post(
-            'https://api.groq.com/openai/v1/audio/transcriptions', 
-            form, 
+            'https://api.groq.com/openai/v1/audio/transcriptions',
+            form,
             {
                 headers: {
                     ...form.getHeaders(),
@@ -42,16 +75,14 @@ app.post('/transcribe', async (req, res) => {
             }
         );
 
-        // 6. Devolve o texto
-        console.log("Transcrição:", groqResponse.data.text);
+        console.log("✅ Sucesso:", groqResponse.data.text);
         res.json({ text: groqResponse.data.text });
 
     } catch (error) {
-        console.error("Erro:", error.response?.data || error.message);
-        res.status(500).json({ error: "Erro na transcrição", details: error.message });
+        console.error("🚨 Erro:", error.response?.data || error.message);
+        res.status(500).json({ error: "Erro interno", details: error.message });
     }
 });
 
-app.get('/', (req, res) => res.send('Transcriber Online 🟢'));
-
-app.listen(PORT, () => console.log(`Servidor rodando na porta ${PORT}`));
+app.get('/', (req, res) => res.send('Transcriber V2 (Active Fetch) Online 🟢'));
+app.listen(PORT, () => console.log(`Rodando na porta ${PORT}`));
